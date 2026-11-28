@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Neon Boarding: Idle Transit Tycoon</title>
+<meta name="description" content="A calm idle game. Fill every seat, remove every bottleneck, grow one plane into a global transit network.">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:#000;color:#e8f4ff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overscroll-behavior:none}
+#app{max-width:560px;margin:0 auto;padding:10px 10px 28px}
+.hud{display:flex;justify-content:space-between;align-items:flex-end;padding:6px 4px 8px}
+.money{font-size:30px;font-weight:800;color:#4dffd2;letter-spacing:.5px;text-shadow:0 0 12px #4dffd255}
+.sub{font-size:12px;color:#7f93a8}
+.rate{text-align:right;font-size:15px;font-weight:700;color:#ffd166}
+canvas{width:100%;display:block;border:1px solid #16303d;border-radius:14px;background:#03060a;box-shadow:0 0 24px #00e5ff14}
+.tabs{display:flex;gap:6px;margin:12px 0 8px}
+.tab{flex:1;padding:10px 4px;border-radius:10px;border:1px solid #16303d;background:#050b11;color:#9fb6c8;font-weight:700;font-size:14px}
+.tab.on{background:#0c2430;color:#4dffd2;border-color:#4dffd2}
+.panel{display:none}.panel.on{display:block}
+.grp{margin:10px 0 4px;font-size:12px;letter-spacing:2px;color:#00e5ff;font-weight:800}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;margin:6px 0;border:1px solid #16303d;border-radius:12px;background:#050b11}
+.row .t{font-weight:700;font-size:15px}.row .d{font-size:12px;color:#7f93a8;margin-top:2px}
+.btn{min-width:104px;padding:10px 8px;border-radius:10px;border:1px solid #4dffd2;background:#0a2a28;color:#4dffd2;font-weight:800;font-size:14px;cursor:pointer}
+.btn:disabled{border-color:#27404c;background:#0a1319;color:#52687a;cursor:default}
+.btn.sel{border-color:#ffd166;color:#ffd166;background:#2a2308}
+.bar{height:5px;background:#0e1c25;border-radius:3px;margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#00e5ff,#4dffd2)}
+.foot{margin-top:18px;text-align:center;font-size:12px;color:#556a7b}
+.foot a,.foot button{color:#7f93a8;background:none;border:0;font-size:12px;text-decoration:underline;cursor:pointer}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#0c2430;border:1px solid #4dffd2;color:#4dffd2;padding:10px 16px;border-radius:12px;font-weight:700;font-size:14px;opacity:0;transition:opacity .3s;pointer-events:none;max-width:90%;text-align:center}
+#toast.on{opacity:1}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="hud">
+    <div><div class="sub" id="route">Plane · Lisbon</div><div class="money" id="money">$0</div></div>
+    <div><div class="sub" style="text-align:right">per minute</div><div class="rate" id="rate">$0</div></div>
+  </div>
+  <canvas id="c"></canvas>
+  <div class="tabs">
+    <button class="tab on" data-p="up">Upgrades</button>
+    <button class="tab" data-p="routes">Routes</button>
+    <button class="tab" data-p="research">Research</button>
+  </div>
+  <div class="panel on" id="p-up"></div>
+  <div class="panel" id="p-routes"></div>
+  <div class="panel" id="p-research"></div>
+  <div class="foot">No timers. No lives. Play with sound off.<br>Powered by Repix · <button id="reset">Reset save</button></div>
+</div>
+<div id="toast"></div>
+<script>
+(function(){
+"use strict";
+var SAVE_KEY="neonboarding_v1";
+var MAXLV=30;
+var VEH=[
+ {name:"Plane",cols:4,rows:6,M:1,cert:0,prem:[1,2,3,4],cities:["Lisbon","Tokyo","Nairobi","Reykjavik"],col:"#00e5ff"},
+ {name:"Bus",cols:4,rows:4,M:40,cert:500e3,prem:[0,1,1,2],cities:["Surat","Pune","Jaipur","Goa"],col:"#ffd166"},
+ {name:"Train",cols:6,rows:6,M:3000,cert:100e6,prem:[1,2,3,4],cities:["Zurich","Kyoto","Cairo","Oslo"],col:"#b388ff"},
+ {name:"Ship",cols:6,rows:10,M:300000,cert:20e9,prem:[2,3,5,6],cities:["Mumbai","Dubai","Rotterdam","Sydney"],col:"#ff6bd6"}
+];
+var CITY_MULT=[1,1.7,2.8,4.5], CITY_COST=[0,60,400,3000];
+var UPS=[
+ {g:"GATE",n:"Check-in speed",k:"time"},{g:"GATE",n:"Check-in income",k:"inc"},
+ {g:"TRANSIT",n:"Walk and boarding speed",k:"time"},{g:"TRANSIT",n:"Door income",k:"inc"},
+ {g:"SEATING",n:"Seating speed",k:"time"},{g:"SEATING",n:"Seat income",k:"inc"}
+];
+var S=load();
+function fresh(){var v=[];for(var i=0;i<4;i++)v.push({lv:[0,0,0,0,0,0],city:0,cities:[true,false,false,false]});
+ return {money:0,veh:0,own:[true,false,false,false],v:v,t:Date.now(),total:0};}
+function load(){try{var s=JSON.parse(localStorage.getItem(SAVE_KEY));if(s&&s.v&&s.v.length===4)return s;}catch(e){}return fresh();}
+var saved=false;
+function save(){S.t=Date.now();try{localStorage.setItem(SAVE_KEY,JSON.stringify(S));}catch(e){}}
+
+function fmt(n){
+ if(!isFinite(n))return "∞"; if(n<1000)return n<10?n.toFixed(2).replace(/\.?0+$/,""):Math.floor(n).toString();
+ var s=["","K","M","B","T","Qa","Qi","Sx","Sp"],i=0;
+ while(n>=1000&&i<s.length-1){n/=1000;i++}
+ return (n>=100?n.toFixed(0):n>=10?n.toFixed(1):n.toFixed(2))+s[i];
+}
+function cv(){return S.v[S.veh]}
+function stats(vi){
+ var V=VEH[vi],st=S.v[vi],L=st.lv,c=st.city;
+ var cm=CITY_MULT[c], m=V.M*cm;
+ var gI=0.4*m*Math.pow(1.22,L[1]), dI=0.4*m*Math.pow(1.22,L[3]), sI=1.2*m*Math.pow(1.22,L[5]);
+ var prem=V.prem[c];
+ return {
+  tGate:Math.max(.07,1.5*Math.pow(.87,L[0])),
+  tWalk:Math.max(.3,1.4*Math.pow(.92,L[2])),
+  tDoor:Math.max(.07,1.1*Math.pow(.87,L[2])),
+  tSeat:Math.max(.07,.9*Math.pow(.87,L[4])),
+  gI:gI,dI:dI,sI:sI,sP:sI*4,prem:prem,cap:V.cols*V.rows,
+  cols:V.cols,rows:V.rows
+ };
+}
+function upCost(vi,i){var L=S.v[vi].lv[i];return 20*VEH[vi].M*Math.pow(1.6,L)*(1+0.15*i);}
+function avgPerPax(st){var seats=st.cap,pr=st.prem*st.cols;return st.gI+st.dI+((seats-pr)*st.sI+pr*st.sP)/seats;}
+function ratePerSec(vi){var st=stats(vi);var thr=1/Math.max(st.tGate,st.tDoor,st.tSeat);var cyc=st.cap/thr;return avgPerPax(st)*st.cap/(cyc+1.6+st.tWalk);}
+
+/* simulation */
+var sim={queue:[],gate:null,gateT:0,door:[],doorT:0,doorP:null,seatQ:[],seatP:null,seatT:0,seated:0,inflight:0,fill:[],depart:0,spawnT:0,floats:[],earn:[],walk:[]};
+function newPax(){return {x:-12,y:150,tx:0,ty:0,c:Math.random()*60+170|0};}
+function resetVehicle(){sim.queue=[];sim.gate=null;sim.door=[];sim.doorP=null;sim.seatQ=[];sim.seatP=null;sim.walk=[];sim.seated=0;sim.inflight=0;sim.fill=[];sim.depart=0;}
+resetVehicle();
+function addMoney(a,x,y,col){S.money+=a;S.total+=a;sim.earn.push([performance.now(),a]);if(sim.floats.length<24)sim.floats.push({x:x,y:y,t:0,a:a,col:col});}
+
+var st=stats(S.veh);
+function refreshStats(){st=stats(S.veh);}
+function step(dt){
+ if(sim.depart>0){sim.depart-=dt;if(sim.depart<=0){resetVehicle();}return;}
+ sim.spawnT-=dt;if(sim.spawnT<=0&&sim.queue.length<12){sim.queue.push(newPax());sim.spawnT=.12;}
+ // gate
+ if(!sim.gate&&sim.queue.length&&(sim.seated+sim.inflight)<st.cap){sim.gate=sim.queue.shift();sim.gateT=st.tGate;sim.inflight++;}
+ if(sim.gate){sim.gateT-=dt;if(sim.gateT<=0){addMoney(st.gI,GATE.x,GATE.y-10,"#00e5ff");sim.gate.w=st.tWalk;sim.walk.push(sim.gate);sim.gate=null;}}
+ // walking
+ for(var i=sim.walk.length-1;i>=0;i--){var p=sim.walk[i];p.w-=dt;if(p.w<=0){sim.walk.splice(i,1);sim.door.push(p);}}
+ // door
+ if(!sim.doorP&&sim.door.length){sim.doorP=sim.door.shift();sim.doorT=st.tDoor;}
+ if(sim.doorP){sim.doorT-=dt;if(sim.doorT<=0){addMoney(st.dI,DOOR.x,DOOR.y-10,"#ffd166");sim.seatQ.push(sim.doorP);sim.doorP=null;}}
+ // seat
+ if(!sim.seatP&&sim.seatQ.length){sim.seatP=sim.seatQ.shift();sim.seatT=st.tSeat;}
+ if(sim.seatP){sim.seatT-=dt;if(sim.seatT<=0){
+   var idx=sim.seated,row=Math.floor(idx/st.cols),isP=row<st.prem;
+   var pos=seatPos(idx);
+   addMoney(isP?st.sP:st.sI,pos.x,pos.y,isP?"#ff6bd6":"#4dffd2");
+   sim.fill[idx]=1;sim.seated++;sim.inflight--;sim.seatP=null;
+   if(sim.seated>=st.cap){sim.depart=1.6;toast(VEH[S.veh].name+" departed from "+VEH[S.veh].cities[cv().city]);}
+ }}
+}
+
+/* canvas */
+var cvs=document.getElementById("c"),ctx=cvs.getContext("2d");
+var W=360,H=300,scale=1;
+function resize(){var w=cvs.clientWidth||360;var d=window.devicePixelRatio||1;cvs.width=w*d;cvs.height=w*d*H/W;scale=cvs.width/W;}
+window.addEventListener("resize",resize);
+var GATE={x:92,y:150},DOOR={x:160,y:150};
+function layout(){
+ var vx=178,vw=170,vy=22,vh=256,C=st.cols,R=st.rows;
+ var cell=Math.min(vw/(C+0.6),vh/R,28);
+ var gw=C*cell+cell*.6,gh=R*cell;
+ return {cell:cell,x0:vx+(vw-gw)/2+cell*.15,y0:vy+(vh-gh)/2,gw:gw,gh:gh,C:C};
+}
+function seatPos(i){
+ var L=layout(),r=Math.floor(i/L.C),c=i%L.C;
+ var aisle=c>=L.C/2?L.cell*.6:0;
+ return {x:L.x0+c*L.cell+aisle+L.cell/2,y:L.y0+r*L.cell+L.cell/2};
+}
+function glow(col,b){ctx.shadowColor=col;ctx.shadowBlur=b;}
+function draw(now){
+ ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle="#03060a";ctx.fillRect(0,0,cvs.width,cvs.height);
+ ctx.setTransform(scale,0,0,scale,0,0);
+ var V=VEH[S.veh],L=layout(),col=V.col;
+ // path
+ ctx.strokeStyle="#12303c";ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(20,150);ctx.lineTo(GATE.x,150);ctx.lineTo(DOOR.x,150);ctx.stroke();
+ ctx.setLineDash([4,6]);ctx.strokeStyle="#1d5566";ctx.beginPath();ctx.moveTo(GATE.x+14,150);ctx.lineTo(DOOR.x-10,150);ctx.stroke();ctx.setLineDash([]);
+ // queue snake
+ for(var i=0;i<sim.queue.length;i++){var qx=20+ (i%6)*12,qy=150-18-Math.floor(i/6)*14;if(i<1){qx=64;qy=150;} 
+  if(i>=1){qx=20+((i-1)%5)*11;qy=130-Math.floor((i-1)/5)*13;}
+  dot(qx,qy,"#7fd8ff",3.2,3);}
+ // gate station
+ glow("#00e5ff",10);ctx.strokeStyle="#00e5ff";ctx.lineWidth=2;ctx.strokeRect(GATE.x-14,GATE.y-18,28,36);glow("#000",0);
+ ctx.fillStyle="#00e5ff";ctx.font="bold 8px system-ui";ctx.textAlign="center";ctx.fillText("GATE",GATE.x,GATE.y-23);
+ if(sim.gate){var pr=1-Math.max(0,sim.gateT)/st.tGate;ctx.fillStyle="#0e3a47";ctx.fillRect(GATE.x-12,GATE.y+22,24,3);ctx.fillStyle="#00e5ff";ctx.fillRect(GATE.x-12,GATE.y+22,24*pr,3);dot(GATE.x,GATE.y,"#e8f4ff",4,6);}
+ // walkers
+ for(i=0;i<sim.walk.length;i++){var p=sim.walk[i];var f=1-p.w/st.tWalk;f=Math.max(0,Math.min(1,f));dot(GATE.x+14+f*(DOOR.x-10-GATE.x-14),150+((i%3)-1)*4,"#ffd166",3.4,4);}
+ // door
+ glow("#ffd166",10);ctx.strokeStyle="#ffd166";ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(DOOR.x+8,DOOR.y-20);ctx.lineTo(DOOR.x+8,DOOR.y+20);ctx.stroke();glow("#000",0);
+ ctx.fillStyle="#ffd166";ctx.fillText("DOOR",DOOR.x+2,DOOR.y-25);
+ for(i=0;i<sim.door.length&&i<5;i++)dot(DOOR.x-6-i*7,150+(i%2?5:-5),"#ffd166",3.2,3);
+ if(sim.doorP)dot(DOOR.x+2,150,"#fff",4,6);
+ for(i=0;i<sim.seatQ.length&&i<4;i++)dot(DOOR.x+16+i*7,150,"#4dffd2",3,3);
+ // vehicle
+ var off=0,alpha=1;if(sim.depart>0){var f2=1-sim.depart/1.6;off=f2*f2*220;alpha=1-f2*.9;}
+ ctx.globalAlpha=alpha;
+ var vx0=L.x0-8+off,vy0=L.y0-8,vw=L.gw+16-L.cell*.3,vh=L.gh+16;
+ glow(col,12);ctx.strokeStyle=col;ctx.lineWidth=2;rr(vx0,vy0,L.gw+10,vh,10);ctx.stroke();glow("#000",0);
+ ctx.fillStyle="#061018";rr(vx0,vy0,L.gw+10,vh,10);ctx.fill();
+ for(i=0;i<st.cap;i++){var r=Math.floor(i/L.C),c=i%L.C;var aisle=c>=L.C/2?L.cell*.6:0;
+  var sx=L.x0+c*L.cell+aisle+off+2,sy=L.y0+r*L.cell+2,sz=L.cell-4;
+  var isP=r<st.prem,sc=isP?"#ff6bd6":"#00e5ff";
+  if(sim.fill[i]){glow(sc,8);ctx.fillStyle=sc;}else{ctx.fillStyle="#0b1b24";}
+  rr(sx,sy,sz,sz,4);ctx.fill();glow("#000",0);
+  if(!sim.fill[i]){ctx.strokeStyle=isP?"#7a2f69":"#175368";ctx.lineWidth=1;rr(sx,sy,sz,sz,4);ctx.stroke();}
+ }
+ ctx.globalAlpha=1;
+ // door arrow
+ ctx.fillStyle="#7f93a8";ctx.font="9px system-ui";ctx.textAlign="left";
+ ctx.fillText(sim.seated+"/"+st.cap+" seats",10,286);
+ ctx.textAlign="right";ctx.fillText(V.name+" · "+V.cities[cv().city],350,12);
+ // floats
+ ctx.textAlign="center";ctx.font="bold 10px system-ui";
+ for(i=sim.floats.length-1;i>=0;i--){var fl=sim.floats[i];ctx.globalAlpha=Math.max(0,1-fl.t/1);ctx.fillStyle=fl.col;ctx.fillText("+"+fmt(fl.a),fl.x,fl.y-fl.t*22);ctx.globalAlpha=1;}
+}
+function dot(x,y,c,r,b){glow(c,b||0);ctx.fillStyle=c;ctx.beginPath();ctx.arc(x,y,r,0,6.2832);ctx.fill();glow("#000",0);}
+function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+
+/* UI */
+var $=function(id){return document.getElementById(id)};
+var tb=null;function toast(m){var t=$("toast");t.textContent=m;t.className="on";clearTimeout(tb);tb=setTimeout(function(){t.className="";},2600);}
+function effect(i,l){var k=UPS[i].k;if(k==="inc")return "x"+Math.pow(1.22,l).toFixed(2)+" income";
+ var f={0:[1.5,.87,.07],2:[1.1,.87,.07],4:[.9,.87,.07]}[i];return (Math.max(f[2],f[0]*Math.pow(f[1],l))).toFixed(2)+"s per passenger";}
+function buildUp(){
+ var h="",last="";
+ UPS.forEach(function(u,i){
+  if(u.g!==last){h+='<div class="grp">'+u.g+'</div>';last=u.g;}
+  h+='<div class="row"><div style="flex:1"><div class="t">'+u.n+' <span class="sub" id="lv'+i+'"></span></div><div class="d" id="ef'+i+'"></div><div class="bar"><i id="br'+i+'"></i></div></div><button class="btn" data-up="'+i+'" id="ub'+i+'"></button></div>';
+ });
+ $("p-up").innerHTML=h;
+}
+function buildRoutes(){
+ var V=VEH[S.veh],h='<div class="grp">'+V.name.toUpperCase()+' ROUTES</div>';
+ V.cities.forEach(function(c,i){
+  h+='<div class="row"><div style="flex:1"><div class="t">'+c+'</div><div class="d">'+V.prem[i]+' premium row'+(V.prem[i]===1?'':'s')+' · income x'+CITY_MULT[i]+'</div></div><button class="btn" data-city="'+i+'" id="cb'+i+'"></button></div>';
+ });
+ $("p-routes").innerHTML=h;
+}
+function buildResearch(){
+ var h='<div class="grp">VEHICLES</div>';
+ VEH.forEach(function(V,i){
+  h+='<div class="row"><div style="flex:1"><div class="t">'+V.name+'</div><div class="d">'+V.cols*V.rows+' seats · income x'+fmt(V.M)+'</div></div><button class="btn" data-veh="'+i+'" id="vb'+i+'"></button></div>';
+ });
+ $("p-research").innerHTML=h;
+}
+function updateUI(){
+ var i,L=cv().lv;
+ $("money").textContent="$"+fmt(S.money);
+ $("route").textContent=VEH[S.veh].name+" · "+VEH[S.veh].cities[cv().city];
+ var now=performance.now(),sum=0;sim.earn=sim.earn.filter(function(e){return now-e[0]<15000});
+ sim.earn.forEach(function(e){sum+=e[1]});
+ var w=Math.min(15,Math.max(3,(now-t0)/1000));
+ $("rate").textContent="$"+fmt(sum/w*60);
+ for(i=0;i<6;i++){
+  var lv=L[i],cost=upCost(S.veh,i),b=$("ub"+i);if(!b)continue;
+  $("lv"+i).textContent="Lv "+lv+"/"+MAXLV;
+  $("ef"+i).textContent=effect(i,lv)+(lv<MAXLV?"  →  "+effect(i,lv+1):"  (max)");
+  $("br"+i).style.width=(lv/MAXLV*100)+"%";
+  if(lv>=MAXLV){b.textContent="MAX";b.disabled=true;}else{b.textContent="$"+fmt(cost);b.disabled=S.money<cost;}
+ }
+ for(i=0;i<4;i++){var cb=$("cb"+i);if(!cb)continue;
+  if(cv().city===i){cb.textContent="Running";cb.className="btn sel";cb.disabled=false;}
+  else if(cv().cities[i]){cb.textContent="Switch";cb.className="btn";cb.disabled=false;}
+  else{var cc=20*VEH[S.veh].M*CITY_COST[i];cb.textContent="$"+fmt(cc);cb.className="btn";cb.disabled=S.money<cc;}
+ }
+ for(i=0;i<4;i++){var vb=$("vb"+i);
+  if(S.veh===i){vb.textContent="Running";vb.className="btn sel";vb.disabled=false;}
+  else if(S.own[i]){vb.textContent="Switch";vb.className="btn";vb.disabled=false;}
+  else{vb.textContent="$"+fmt(VEH[i].cert);vb.className="btn";vb.disabled=S.money<VEH[i].cert;}
+ }
+}
+document.addEventListener("click",function(e){
+ var t=e.target.closest("[data-up],[data-city],[data-veh],.tab");if(!t)return;
+ if(t.classList.contains("tab")){document.querySelectorAll(".tab").forEach(function(x){x.classList.toggle("on",x===t)});
+  document.querySelectorAll(".panel").forEach(function(p){p.classList.toggle("on",p.id==="p-"+t.dataset.p)});return;}
+ if(t.dataset.up!==undefined){var i=+t.dataset.up,c=upCost(S.veh,i);
+  if(cv().lv[i]<MAXLV&&S.money>=c){S.money-=c;cv().lv[i]++;refreshStats();}}
+ else if(t.dataset.city!==undefined){var ci=+t.dataset.city;
+  if(cv().cities[ci]){cv().city=ci;switchRoute();}
+  else{var cc=20*VEH[S.veh].M*CITY_COST[ci];if(S.money>=cc){S.money-=cc;cv().cities[ci]=true;cv().city=ci;switchRoute();toast("New route: "+VEH[S.veh].cities[ci]);}}}
+ else if(t.dataset.veh!==undefined){var vi=+t.dataset.veh;
+  if(S.own[vi]){S.veh=vi;switchVeh();}
+  else if(S.money>=VEH[vi].cert){S.money-=VEH[vi].cert;S.own[vi]=true;S.veh=vi;switchVeh();toast(VEH[vi].name+" certificate unlocked");}}
+ updateUI();save();
+});
+function switchRoute(){refreshStats();resetVehicle();}
+function switchVeh(){refreshStats();resetVehicle();buildRoutes();}
+$("reset").onclick=function(){if(confirm("Delete your save and start over?")){S=fresh();save();location.reload();}};
+window.addEventListener("pagehide",save);document.addEventListener("visibilitychange",function(){if(document.hidden)save();});
+
+/* offline earnings */
+var t0=performance.now();
+(function(){
+ var secs=(Date.now()-(S.t||Date.now()))/1000;
+ if(secs>60){var e=ratePerSec(S.veh)*Math.min(secs,7200)*.5;if(e>0){S.money+=e;S.total+=e;setTimeout(function(){toast("Welcome back. Offline earnings: $"+fmt(e));updateUI();},400);}}
+})();
+
+buildUp();buildRoutes();buildResearch();refreshStats();resize();updateUI();
+var last=performance.now(),acc=0,uiT=0,saveT=0;
+function loop(now){
+ var dt=Math.min(.25,(now-last)/1000);last=now;acc+=dt;
+ var n=0;while(acc>=1/30&&n<10){step(1/30);acc-=1/30;n++;}
+ if(n>=10)acc=0;
+ for(var i=sim.floats.length-1;i>=0;i--){sim.floats[i].t+=dt;if(sim.floats[i].t>1)sim.floats.splice(i,1);}
+ draw(now);
+ uiT+=dt;if(uiT>.2){uiT=0;updateUI();}
+ saveT+=dt;if(saveT>5){saveT=0;save();}
+ requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
